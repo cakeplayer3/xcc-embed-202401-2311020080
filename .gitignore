@@ -15,3 +15,13 @@ DebugConfig/
 JLinkLog.txt
 JLinkSettings.ini
 build_out.txt
+
+# extra Keil artifacts
+*.lnp
+*.dep
+*.htm
+*.sct
+*.iex
+*.uvguix.*
+*.bak
+.build_log.htm
