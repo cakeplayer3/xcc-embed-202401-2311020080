@@ -129,7 +129,13 @@
 #elif defined(STM32F103xB)
   #include "stm32f103xb.h"
 #elif defined(STM32F103xE)
+  #if defined(STM32F103xB)
+  #include "stm32f103xb.h"
+#elif defined(STM32F103xE)
   #include "stm32f103xe.h"
+#else
+  #include "stm32f103xe.h"
+#endif
 #elif defined(STM32F103xG)
   #include "stm32f103xg.h"
 #elif defined(STM32F105xC)

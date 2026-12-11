@@ -193,25 +193,5 @@ void SysTick_Handler(void)
 /******************************************************************************/
 
 /* USER CODE BEGIN 1 */
-extern TIM_HandleTypeDef htim6;
-extern TIM_HandleTypeDef htim7;
-extern UART_HandleTypeDef huart1;
-extern void DHT11_EdgeIRQ(void);
 
-void EXTI0_IRQHandler(void)   { HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_0); }
-void EXTI1_IRQHandler(void)   { HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_1); }
-void EXTI2_IRQHandler(void)   { HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_2); }
-
-/**
-  * @brief EXTI15_10：PC13 是 DHT11 数据线，走位沿中断采样
-  */
-void EXTI15_10_IRQHandler(void)
-{
-  HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_13);
-  DHT11_EdgeIRQ();
-}
-
-void TIM6_DAC_IRQHandler(void) { HAL_TIM_IRQHandler(&htim6); }
-void TIM7_IRQHandler(void)     { HAL_TIM_IRQHandler(&htim7); }
-void USART1_IRQHandler(void)   { HAL_UART_IRQHandler(&huart1); }
 /* USER CODE END 1 */

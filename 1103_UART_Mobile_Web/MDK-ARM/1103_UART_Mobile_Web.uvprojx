@@ -14,11 +14,11 @@
       <uAC6>0</uAC6>
       <TargetOption>
         <TargetCommonOption>
-          <Device>STM32F103ZE</Device>
+          <Device>STM32F103C8</Device>
           <Vendor>STMicroelectronics</Vendor>
           <PackID>Keil.STM32F1xx_DFP.2.3.0</PackID>
           <PackURL>http://www.keil.com/pack/</PackURL>
-          <Cpu>IRAM(0x20000000-0x2000FFFF) IROM(0x8000000-0x807FFFF) CLOCK(8000000) CPUTYPE("Cortex-M3")</Cpu>
+          <Cpu>IRAM(0x20000000-0x20004FFFF) IROM(0x8000000-0x800FFFF) CLOCK(8000000) CPUTYPE("Cortex-M3")</Cpu>
           <FlashUtilSpec></FlashUtilSpec>
           <StartupFile></StartupFile>
           <FlashDriverDll></FlashDriverDll>
@@ -334,7 +334,7 @@
             <v6Rtti>0</v6Rtti>
             <VariousControls>
               <MiscControls></MiscControls>
-              <Define>USE_HAL_DRIVER,STM32F103xE</Define>
+              <Define>USE_HAL_DRIVER,STM32F103xB</Define>
               <Undefine></Undefine>
               <IncludePath>../Core/Inc;../Drivers/STM32F1xx_HAL_Driver/Inc;../Drivers/STM32F1xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F1xx/Include;../Drivers/CMSIS/Include</IncludePath>
             </VariousControls>
@@ -352,7 +352,7 @@
             <uClangAs>0</uClangAs>
             <VariousControls>
               <MiscControls></MiscControls>
-              <Define></Define>
+              <Define>USE_HAL_DRIVER,STM32F103xB</Define>
               <Undefine></Undefine>
               <IncludePath></IncludePath>
             </VariousControls>
@@ -385,12 +385,7 @@
               <FileType>1</FileType>
               <FilePath>../Core/Src/main.c</FilePath>
             </File>
-            <File>
-              <FileName>gpio.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Core/Src/gpio.c</FilePath>
-            </File>
-            <File>
+<File>
               <FileName>stm32f1xx_it.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/stm32f1xx_it.c</FilePath>
@@ -401,34 +396,19 @@
               <FilePath>../Core/Src/stm32f1xx_hal_msp.c</FilePath>
             </File>
               <File>
-                <FileName>usart.c</FileName>
+                <FileName>main.c</FileName>
                 <FileType>1</FileType>
-                <FilePath>../Core/Src/usart.c</FilePath>
+                <FilePath>../Core/Src/main.c</FilePath>
               </File>
               <File>
-                <FileName>tim.c</FileName>
+                <FileName>ds18b20.c</FileName>
                 <FileType>1</FileType>
-                <FilePath>../Core/Src/tim.c</FilePath>
+                <FilePath>../Core/Src/ds18b20.c</FilePath>
               </File>
               <File>
-                <FileName>fsmc.c</FileName>
+                <FileName>seg.c</FileName>
                 <FileType>1</FileType>
-                <FilePath>../Core/Src/fsmc.c</FilePath>
-              </File>
-              <File>
-                <FileName>lcd.c</FileName>
-                <FileType>1</FileType>
-                <FilePath>../Core/Src/lcd.c</FilePath>
-              </File>
-              <File>
-                <FileName>dsg.c</FileName>
-                <FileType>1</FileType>
-                <FilePath>../Core/Src/dsg.c</FilePath>
-              </File>
-              <File>
-                <FileName>dht11.c</FileName>
-                <FileType>1</FileType>
-                <FilePath>../Core/Src/dht11.c</FilePath>
+                <FilePath>../Core/Src/seg.c</FilePath>
               </File>
           </Files>
         </Group>
@@ -511,9 +491,9 @@
           <GroupName>Application/MDK-ARM</GroupName>
           <Files>
             <File>
-              <FileName>startup_stm32f103xe.s</FileName>
+              <FileName>startup_stm32f103xb.s</FileName>
               <FileType>2</FileType>
-              <FilePath>startup_stm32f103xe.s</FilePath>
+              <FilePath>startup_stm32f103xb.s</FilePath>
             </File>
           </Files>
         </Group>

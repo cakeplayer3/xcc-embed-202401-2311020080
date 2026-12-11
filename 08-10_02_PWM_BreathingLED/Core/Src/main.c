@@ -1,418 +1,206 @@
 /**
   ******************************************************************************
   * @file    main.c
-  * @brief   实验三 · PWM 呼吸灯（STM32F103ZET6 版本）
+  * @brief   实验三 · PWM 呼吸灯（普中-精灵 STM32F103C8T6）
   *
-  *          三种模式（按 K1 循环切换）：
-  *            0 ON     常亮
-  *            1 BLINK  1Hz 闪烁
-  *            2 BREATH 呼吸（2 秒一个来回）
+  *   硬件（教程第 23 章）：
+  *     LED D8 : PA7 = TIM3_CH2（硬件 PWM）
+  *     按键 K1: PA15（上拉，下降沿中断；需关闭 JTAG 保留 SWD）
+  *     OLED   : PB6=SCL，PB7=SDA（软件 I2C）
   *
-  *          F103 没有 TIM10，PF6 上也没有定时器通道，
-  *          所以用 TIM3 产生 20kHz 中断做软件 PWM（100 级占空比），
-  *          等效 200Hz 刷新，肉眼完全看不出闪烁。
-  *
-  *          TIM6 : 1 ms 系统节拍（按键消抖、模式计时）
-  *          TIM3 : 50 us 软 PWM 时基
-  *          K1   : PE0 下降沿中断
-  *          L7   : PF6 低电平点亮
-  *          LCD  : FSMC NE4（ILI9341）
+  *   三模式：ON 常亮 -> BLINK 1Hz 闪烁 -> BREATH 呼吸（2s 一个来回）
   ******************************************************************************
   */
-
 #include <stdio.h>
 #include "main.h"
-#include "gpio.h"
-#include "fsmc.h"
-#include "lcd.h"
+#include "oled.h"
 
 TIM_HandleTypeDef htim3;
-TIM_HandleTypeDef htim6;
 
-#define APP_TIM_PSC        71U          /* 72MHz / 72 = 1MHz -> 1ms 计数 */
-#define APP_TIM_ARR        999U
+#define PWM_PSC        71U      /* 72MHz/72 = 1MHz */
+#define PWM_ARR        999U     /* 1MHz/1000 = 1kHz */
 
-#define PWM_TIM_PSC        71U          /* 1MHz */
-#define PWM_TIM_ARR        49U          /* 50us -> 20kHz */
-#define PWM_STEPS          100U         /* 100 级占空比 -> 200Hz */
+static uint8_t  s_mode = 0;
+static uint8_t  s_dir = 1;
+static uint16_t s_ccr = PWM_ARR + 1;
+static uint32_t s_tick = 0;
+static uint32_t s_last_blink = 0;
+static uint32_t s_last_breath = 0;
+static uint32_t s_last_draw = 0;
+static volatile uint8_t s_key = 0;
 
-#define KEY_TICKS          20U
-#define BLINK_HALF_MS      500U
-#define BREATH_MS          5U
-#define BREATH_STEP        4
-#define PWM_FULL           PWM_STEPS
-
-#define DISP_PERIOD_MS     200U
-
-/* LED 有效电平：实验板 L7 低电平点亮，默认 0 */
-#define LED_ACTIVE_HIGH    0
-
-typedef enum
-{
-  KEY_IDLE = 0,
-  KEY_CHECK,
-  KEY_HOLD
-} key_state_t;
-
-volatile uint32_t g_tick = 0U;
-volatile uint8_t  g_key_flag = 0U;
-volatile uint8_t  g_pwm_duty = PWM_FULL;
-
-static key_state_t s_key_state = KEY_IDLE;
-static uint8_t     s_key_cnt = 0U;
-static uint8_t     s_mode = 0U;
-static int8_t      s_dir = 1;
-static uint16_t    s_ccr = PWM_FULL;
-static uint32_t    s_mode_tick = 0U;
-static uint32_t    s_breath_tick = 0U;
-static uint32_t    s_last_tick = 0U;
-static uint32_t    s_disp_tick = 0U;
-
-void SystemClock_Config(void);
-static void MX_TIM6_Init(void);
-static void MX_TIM3_Init(void);
-static uint8_t Key_Take(void);
-static void Key_Scan(uint32_t now);
-static void Led_Set(uint16_t ccr);
-static void Mode_Enter(uint8_t mode, uint32_t now);
-static void Mode_Run(uint32_t now);
-static void Disp_Static(void);
-static void Disp_Update(void);
+static void SystemClock_Config(void);
+static void TIM3_PWM_Init(void);
+static void KEY_Init(void);
+static void Set_Duty(uint16_t ccr);
+static void Draw_Ui(void);
 
 int main(void)
 {
   HAL_Init();
   SystemClock_Config();
-  MX_GPIO_Init();
-  MX_TIM6_Init();
-  MX_TIM3_Init();
 
-  FSMC_Init();
-  LCD_Init();
-  LCD_Clear(LCD_BLACK);
-  Disp_Static();
+  /* 关闭 JTAG、保留 SWD，释放 PA15/PB3/PB4 */
+  __HAL_RCC_AFIO_CLK_ENABLE();
+  __HAL_AFIO_REMAP_SWJ_NOJTAG();
 
-  Mode_Enter(0U, g_tick);
-  s_last_tick = g_tick;
+  TIM3_PWM_Init();
+  KEY_Init();
+  OLED_Init();
+  OLED_Clear();
+  Draw_Ui();
+
+  Set_Duty(PWM_ARR + 1);      /* 常亮 */
 
   while (1)
   {
-    uint32_t now = g_tick;
+    s_tick = HAL_GetTick();
 
-    if (now != s_last_tick)
+    if (s_key)
     {
-      s_last_tick = now;
-      Key_Scan(now);
+      s_key = 0;
+      s_mode = (uint8_t)((s_mode + 1) % 3);
+      s_dir = 1;
+      if (s_mode == 2) { Set_Duty(0); }
     }
 
-    Mode_Run(now);
-
-    if ((now - s_disp_tick) >= DISP_PERIOD_MS)
+    if (s_mode == 1)          /* BLINK：500ms 翻转 */
     {
-      s_disp_tick = now;
-      Disp_Update();
+      if (s_tick - s_last_blink >= 500)
+      {
+        s_last_blink = s_tick;
+        Set_Duty((s_ccr > PWM_ARR / 2) ? 0 : (PWM_ARR + 1));
+      }
+    }
+    else if (s_mode == 2)     /* BREATH：每 5ms 变 4 */
+    {
+      if (s_tick - s_last_breath >= 5)
+      {
+        s_last_breath = s_tick;
+        int32_t next = (int32_t)s_ccr + (int32_t)s_dir * 4;
+        if (next >= (int32_t)(PWM_ARR + 1)) { next = (int32_t)(PWM_ARR + 1); s_dir = -1; }
+        if (next <= 0) { next = 0; s_dir = 1; }
+        Set_Duty((uint16_t)next);
+      }
+    }
+
+    if (s_tick - s_last_draw >= 200)
+    {
+      s_last_draw = s_tick;
+      Draw_Ui();
     }
   }
+}
+
+static void SystemClock_Config(void)
+{
+  RCC_OscInitTypeDef osc = {0};
+  RCC_ClkInitTypeDef clk = {0};
+
+  osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  osc.HSEState = RCC_HSE_ON;
+  osc.HSEPredivValue = RCC_HSE_PREDIV_DIV1;
+  osc.HSIState = RCC_HSI_ON;
+  osc.PLL.PLLState = RCC_PLL_ON;
+  osc.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  osc.PLL.PLLMUL = RCC_PLL_MUL9;
+  if (HAL_RCC_OscConfig(&osc) != HAL_OK) { Error_Handler(); }
+
+  clk.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK
+                | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+  clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  clk.APB1CLKDivider = RCC_HCLK_DIV2;
+  clk.APB2CLKDivider = RCC_HCLK_DIV1;
+  if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_2) != HAL_OK) { Error_Handler(); }
 }
 
 /**
-  * @brief 系统时钟：HSE 8MHz × 9 = 72MHz（F103 的上限）
+  * @brief PA7 = TIM3_CH2，1kHz PWM
   */
-void SystemClock_Config(void)
+static void TIM3_PWM_Init(void)
 {
-  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
-  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  GPIO_InitTypeDef gpio = {0};
+  TIM_OC_InitTypeDef oc = {0};
 
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
-  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
-  RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;
-  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;
-  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
-  {
-    Error_Handler();
-  }
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_TIM3_CLK_ENABLE();
 
-  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK
-                              | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
-  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
-  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
-  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+  gpio.Pin = GPIO_PIN_7;
+  gpio.Mode = GPIO_MODE_AF_PP;
+  gpio.Pull = GPIO_NOPULL;
+  gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+  HAL_GPIO_Init(GPIOA, &gpio);
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
-  {
-    Error_Handler();
-  }
-}
-
-static void MX_TIM6_Init(void)
-{
-  TIM_MasterConfigTypeDef sMasterConfig = {0};
-
-  htim6.Instance = TIM6;
-  htim6.Init.Prescaler = APP_TIM_PSC;
-  htim6.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim6.Init.Period = APP_TIM_ARR;
-  htim6.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
-  htim6.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-  if (HAL_TIM_Base_Init(&htim6) != HAL_OK)
-  {
-    Error_Handler();
-  }
-
-  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
-  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
-  if (HAL_TIMEx_MasterConfigSynchronization(&htim6, &sMasterConfig) != HAL_OK)
-  {
-    Error_Handler();
-  }
-
-  if (HAL_TIM_Base_Start_IT(&htim6) != HAL_OK)
-  {
-    Error_Handler();
-  }
-}
-
-static void MX_TIM3_Init(void)
-{
   htim3.Instance = TIM3;
-  htim3.Init.Prescaler = PWM_TIM_PSC;
+  htim3.Init.Prescaler = PWM_PSC;
   htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim3.Init.Period = PWM_TIM_ARR;
+  htim3.Init.Period = PWM_ARR;
   htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
-  htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-  if (HAL_TIM_Base_Init(&htim3) != HAL_OK)
-  {
-    Error_Handler();
-  }
+  htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
+  if (HAL_TIM_PWM_Init(&htim3) != HAL_OK) { Error_Handler(); }
 
-  if (HAL_TIM_Base_Start_IT(&htim3) != HAL_OK)
-  {
-    Error_Handler();
-  }
+  oc.OCMode = TIM_OCMODE_PWM1;
+  oc.Pulse = PWM_ARR + 1;
+  oc.OCPolarity = TIM_OCPOLARITY_HIGH;    /* LED 低电平点亮 -> 占空比高 = 更暗 */
+  oc.OCFastMode = TIM_OCFAST_DISABLE;
+  if (HAL_TIM_PWM_ConfigChannel(&htim3, &oc, TIM_CHANNEL_2) != HAL_OK) { Error_Handler(); }
+
+  HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_2);
 }
 
-void HAL_TIM_Base_MspInit(TIM_HandleTypeDef *htim)
+/**
+  * @brief K1 = PA15，上拉输入 + 下降沿中断
+  */
+static void KEY_Init(void)
 {
-  if (htim->Instance == TIM6)
-  {
-    __HAL_RCC_TIM6_CLK_ENABLE();
-    HAL_NVIC_SetPriority(TIM6_DAC_IRQn, 2, 0);
-    HAL_NVIC_EnableIRQ(TIM6_DAC_IRQn);
-  }
-  else if (htim->Instance == TIM3)
-  {
-    __HAL_RCC_TIM3_CLK_ENABLE();
-    HAL_NVIC_SetPriority(TIM3_IRQn, 3, 0);
-    HAL_NVIC_EnableIRQ(TIM3_IRQn);
-  }
+  GPIO_InitTypeDef gpio = {0};
+
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+
+  gpio.Pin = GPIO_PIN_15;
+  gpio.Mode = GPIO_MODE_IT_FALLING;
+  gpio.Pull = GPIO_PULLUP;
+  HAL_GPIO_Init(GPIOA, &gpio);
+
+  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 2, 0);
+  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
 }
 
-static void Led_Set(uint16_t ccr)
+/**
+  * @brief 设置占空比：ccr = 0 表示最亮，PWM_ARR+1 表示最暗（LED 低电平点亮）
+  */
+static void Set_Duty(uint16_t ccr)
 {
-  if (ccr > PWM_FULL)
-  {
-    ccr = PWM_FULL;
-  }
+  if (ccr > PWM_ARR + 1) { ccr = PWM_ARR + 1; }
   s_ccr = ccr;
-  g_pwm_duty = (uint8_t)ccr;
+  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_2, PWM_ARR + 1 - ccr);
 }
 
-static void Mode_Enter(uint8_t mode, uint32_t now)
+static void Draw_Ui(void)
 {
-  s_mode = mode % 3U;
-  s_mode_tick = now;
-  s_breath_tick = now;
-  s_dir = 1;
+  char buf[20];
+  uint16_t bright = (uint16_t)((PWM_ARR + 1 - s_ccr) * 100 / (PWM_ARR + 1));
 
-  if (s_mode == 0U)
-  {
-    Led_Set(PWM_FULL);
-  }
-  else if (s_mode == 1U)
-  {
-    Led_Set(PWM_FULL);
-  }
-  else
-  {
-    Led_Set(0U);
-  }
-}
+  OLED_ShowString(0, 0, "PWM BREATHING LED", 1);
+  OLED_ShowString(0, 2, "MODE:", 1);
+  OLED_ShowString(48, 2, (s_mode == 0) ? "ON    " : (s_mode == 1) ? "BLINK " : "BREATH", 1);
 
-static void Mode_Run(uint32_t now)
-{
-  int32_t next;
+  sprintf(buf, "%3u", (unsigned)bright);
+  OLED_ShowString(0, 4, "DUTY:", 1);
+  OLED_ShowString(40, 4, buf, 1);
+  OLED_ShowString(64, 4, "%", 1);
 
-  if (s_mode == 1U)
-  {
-    if ((now - s_mode_tick) >= BLINK_HALF_MS)
-    {
-      s_mode_tick = now;
-      Led_Set((s_ccr == PWM_FULL) ? 0U : PWM_FULL);
-    }
-  }
-  else if (s_mode == 2U)
-  {
-    if ((now - s_breath_tick) >= BREATH_MS)
-    {
-      s_breath_tick = now;
-      next = (int32_t)s_ccr + (int32_t)s_dir * BREATH_STEP;
-      if (next >= (int32_t)PWM_FULL)
-      {
-        next = (int32_t)PWM_FULL;
-        s_dir = -1;
-      }
-      else if (next <= 0)
-      {
-        next = 0;
-        s_dir = 1;
-      }
-      Led_Set((uint16_t)next);
-    }
-  }
-}
-
-static uint8_t Key_Take(void)
-{
-  uint32_t primask = __get_PRIMASK();
-  uint8_t pending;
-
-  __disable_irq();
-  pending = g_key_flag;
-  g_key_flag = 0U;
-  __set_PRIMASK(primask);
-
-  return pending;
-}
-
-static void Key_Scan(uint32_t now)
-{
-  GPIO_PinState level = HAL_GPIO_ReadPin(KEY_GPIO_Port, KEY_Pin);
-
-  if (s_key_state == KEY_IDLE)
-  {
-    if (Key_Take() != 0U)
-    {
-      s_key_state = KEY_CHECK;
-      s_key_cnt = (level == GPIO_PIN_RESET) ? 1U : 0U;
-    }
-  }
-  else if (s_key_state == KEY_CHECK)
-  {
-    if (level == GPIO_PIN_RESET)
-    {
-      s_key_cnt++;
-      if (s_key_cnt >= KEY_TICKS)
-      {
-        s_key_state = KEY_HOLD;
-        s_key_cnt = 0U;
-        Mode_Enter((uint8_t)((s_mode + 1U) % 3U), now);
-      }
-    }
-    else
-    {
-      s_key_state = KEY_IDLE;
-      s_key_cnt = 0U;
-    }
-  }
-  else
-  {
-    if (level == GPIO_PIN_SET)
-    {
-      s_key_cnt++;
-      if (s_key_cnt >= KEY_TICKS)
-      {
-        s_key_state = KEY_IDLE;
-        s_key_cnt = 0U;
-      }
-    }
-    else
-    {
-      s_key_cnt = 0U;
-    }
-  }
-}
-
-static void Disp_Static(void)
-{
-  LCD_ShowString(8,   8, "PWM BREATHING LED", LCD_CYAN,  LCD_BLACK, 2);
-  LCD_ShowString(8,  44, "MODE:", LCD_WHITE, LCD_BLACK, 1);
-  LCD_ShowString(8,  66, "CCR1:", LCD_WHITE, LCD_BLACK, 1);
-  LCD_ShowString(8,  88, "DUTY:", LCD_WHITE, LCD_BLACK, 1);
-  LCD_ShowString(8, 112, "T_BLINK : 1.0 s", LCD_YELLOW, LCD_BLACK, 1);
-  LCD_ShowString(8, 134, "T_BREATH: 2.0 s", LCD_YELLOW, LCD_BLACK, 1);
-  LCD_ShowString(8, 168, "K1: ON -> BLINK -> BREATH", LCD_GRAY, LCD_BLACK, 1);
-  LCD_ShowString(8, 190, "F103: PF6 soft PWM", LCD_GRAY, LCD_BLACK, 1);
-}
-
-static void Disp_Update(void)
-{
-  char buf[16];
-  uint16_t duty = (uint16_t)((uint32_t)s_ccr * 100U / PWM_FULL);
-  const char *name = (s_mode == 0U) ? "ON    "
-                   : (s_mode == 1U) ? "BLINK " : "BREATH";
-
-  LCD_ShowString(64, 44, name, (s_mode == 0U) ? LCD_WHITE : LCD_GREEN, LCD_BLACK, 1);
-  sprintf(buf, "%3u/100", (unsigned)s_ccr);
-  LCD_ShowString(64, 66, buf, LCD_WHITE, LCD_BLACK, 1);
-  sprintf(buf, "%3u%%   ", (unsigned)duty);
-  LCD_ShowString(64, 88, buf, LCD_WHITE, LCD_BLACK, 1);
-}
-
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
-{
-  if (htim->Instance == TIM6)
-  {
-    g_tick++;
-  }
-  else if (htim->Instance == TIM3)
-  {
-    /* 软件 PWM：20kHz 中断，100 级 -> 200Hz 刷新 */
-    static uint8_t cnt = 0;
-    uint8_t duty = g_pwm_duty;
-
-    cnt++;
-    if (cnt >= PWM_STEPS)
-    {
-      cnt = 0;
-    }
-
-    if (cnt == 0U)
-    {
-      if (duty == 0U)
-      {
-        /* 全灭 */
-        if (LED_ACTIVE_HIGH) { GPIOF->BRR = LED_Pin; } else { GPIOF->BSRR = LED_Pin; }
-      }
-      else
-      {
-        /* 点亮 */
-        if (LED_ACTIVE_HIGH) { GPIOF->BSRR = LED_Pin; } else { GPIOF->BRR = LED_Pin; }
-      }
-    }
-    else if (cnt == duty)
-    {
-      /* 关断 */
-      if (LED_ACTIVE_HIGH) { GPIOF->BRR = LED_Pin; } else { GPIOF->BSRR = LED_Pin; }
-    }
-  }
+  OLED_ShowString(0, 6, "K1:MODE  TIM3_CH2", 1);
 }
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-  if (GPIO_Pin == KEY_Pin)
-  {
-    g_key_flag = 1U;
-  }
+  if (GPIO_Pin == GPIO_PIN_15) { s_key = 1; }
 }
 
 void Error_Handler(void)
 {
   __disable_irq();
-  while (1)
-  {
-  }
+  while (1) { }
 }

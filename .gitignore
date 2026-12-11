@@ -25,3 +25,9 @@ build_out.txt
 *.uvguix.*
 *.bak
 .build_log.htm
+
+# scratch
+_c8t6/
+_c8t6_template/
+legacy_f103zet6/**/MDK-ARM/*.dep
+

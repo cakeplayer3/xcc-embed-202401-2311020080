@@ -193,30 +193,5 @@ void SysTick_Handler(void)
 /******************************************************************************/
 
 /* USER CODE BEGIN 1 */
-extern TIM_HandleTypeDef htim3;
-extern TIM_HandleTypeDef htim6;
 
-/**
-  * @brief K1 (PE0) 下降沿中断
-  */
-void EXTI0_IRQHandler(void)
-{
-  HAL_GPIO_EXTI_IRQHandler(KEY_Pin);
-}
-
-/**
-  * @brief TIM3：50us 软 PWM 时基
-  */
-void TIM3_IRQHandler(void)
-{
-  HAL_TIM_IRQHandler(&htim3);
-}
-
-/**
-  * @brief TIM6：1ms 系统节拍
-  */
-void TIM6_DAC_IRQHandler(void)
-{
-  HAL_TIM_IRQHandler(&htim6);
-}
 /* USER CODE END 1 */
